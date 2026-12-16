@@ -1,0 +1,7 @@
+{
+  "triggerTime": "23:45",
+  "idleRequiredMinutes": 20,
+  "restCompleteMinutes": 180,
+  "breakMinutes": 10,
+  "maxHoldMinutes": 240
+}

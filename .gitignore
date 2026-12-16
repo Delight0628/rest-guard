@@ -1,0 +1,14 @@
+# 编译产物
+bin/
+
+# 运行期状态与日志（按日期归档）
+session.json
+rest-guard-error.log
+[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/
+
+# IDE / 编辑器
+.vs/
+*.user
+*.suo
+.idea/
+.vscode/
