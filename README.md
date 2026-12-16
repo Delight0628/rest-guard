@@ -5,7 +5,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?logo=windows&logoColor=white)
 ![.NET](https://img.shields.io/badge/.NET%20Framework-4.x-512BD4?logo=dotnet&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
-![Release](https://img.shields.io/badge/Release-v1.0.0-f59e0b)
+![Release](https://img.shields.io/badge/Release-v1.1.0-f59e0b)
 
 **Rest Guard** 是一个面向「控制不住熬夜」人群的 Windows 强制休息工具：每天到点弹出一个全屏置顶、拦截键鼠输入的休息遮罩，写满健康提醒与警示文案；它不会锁屏、不会关显示器，只是安静地挡住你，直到你真正离开电脑足够久为止。
 
@@ -44,7 +44,8 @@
 - **每日一次临时休息**：10 分钟内隐藏遮罩处理急事（托盘倒计时提醒），到点自动回来。
 - **紧急解锁**：5 秒深呼吸倒计时 + 必须完整手动输入 `我知道熬夜伤心脏，但我现在必须继续`，输错重来。
 - **托盘常驻应用**：右键查看下次提醒时间、打开设置、立即强制休息、打开日志目录、退出托盘。
-- **可视化设置界面**：改时间、改阈值、安装/更新/移除计划任务、开关开机自启，全部点选完成。
+- **托盘定时启停**：可设置每天自动启动托盘与自动退出托盘的时间（`HH:mm`，留空即不启用），并在设置界面里配置。
+- **可视化设置界面**：改时间、改阈值、配置托盘定时启停、安装/更新/移除计划任务、开关开机自启，全部点选完成。
 - **防逃逸**：触发后计划任务每分钟重试、持续 7 小时；守护进程被结束后 1 分钟内自动恢复（`RESUMED`），电池供电照常生效。
 - **按日归档日志**：`YYYY-MM-DD/rest-guard.log`，逐事件带毫秒时间戳，方便复盘自己昨晚几点才睡。
 - **零依赖单文件**：只有一个 `RestGuard.cs`，用 Windows 自带的 .NET Framework 4.x `csc.exe` 编译，不需要 Visual Studio / SDK / 管理员权限。
@@ -73,6 +74,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 2. 注册每日计划任务 `RestGuard-DailyRest`（时间取自 `config.json` 的 `triggerTime`，默认 23:45）
 3. 写入当前用户 `HKCU\...\Run` 开机自启动（登录后托盘常驻）
 4. 启动托盘应用，右下角出现弯月爱心图标
+
+> 如果在设置窗口里填写了「托盘定时启动」时间，还会额外注册每日计划任务 `RestGuard-TrayStart` 用于定时拉起托盘；留空时该任务会被自动移除。
 
 ### 修改提醒时间
 
@@ -121,8 +124,17 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
 | `restCompleteMinutes` | `180` | 休息模式下连续静置满多少分钟，判定「真的睡着了」并结束当晚守护 | 5 – 720 |
 | `breakMinutes` | `10` | 每日一次临时休息通道的时长 | 1 – 120 |
 | `maxHoldMinutes` | `240` | 遮罩持续超过该时长后界面加重警示（不会因此自动退出） | 10 – 720 |
+| `trayStartTime` | `""` | 每天自动启动托盘的时间；空字符串 = 不启用。保存配置时会同步注册/移除计划任务 `RestGuard-TrayStart` | `HH:mm` 或留空 |
+| `trayExitTime` | `""` | 每天自动退出托盘的时间；空字符串 = 不启用。由托盘进程内部跨点判断，到点自动退出 | `HH:mm` 或留空 |
 
 > 遮罩上的标语、健康提醒卡片文案在 `RestGuard.cs` 的 `Slogans` 与 `DrawHealthCard` 中，可按自己的情况修改后重新运行 `install.ps1`。
+
+### 托盘定时启停说明
+
+- **定时启动**：填写 `trayStartTime` 后，程序会注册每日计划任务 `RestGuard-TrayStart`，到点以当前用户身份启动 `RestGuard.exe` 托盘（与登录自启动互不冲突，托盘已运行时不会重复启动）。
+- **定时退出**：填写 `trayExitTime` 后，托盘进程每分钟检查一次时间，跨过设定时间点即自动退出（电脑休眠/锁屏期间错过了时间点，唤醒后也会立即退出）；手动启动或开机自启的托盘同样受该时间约束。
+- **不影响守护**：强制休息遮罩由计划任务 `RestGuard-DailyRest` 启动的独立进程运行，托盘退出不会影响已安排的强制休息任务。
+- 两个时间必须使用 24 小时制 `HH:mm`，且不能填写成相同时间；任意一项留空表示不启用该项；在设置窗口保存后立即生效并同步任务。
 
 ---
 
@@ -150,6 +162,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
 ```
 
 计划任务触发后每 1 分钟会再尝试启动一次 `--guard`（共 7 小时）。守护进程存活时，新实例会被单实例互斥锁立即拦下并静默退出，因此重置成本几乎为零；进程一旦被结束，下一次重试就能在 1 分钟内把它拉回来。
+
+**托盘定时启停**：`trayStartTime` 非空时额外注册每日任务 `RestGuard-TrayStart`（无重复、无参数，直接启动托盘）；`trayExitTime` 由托盘进程自身跨点判断（`lastTick < 退出时间点 <= now` 即退出，天然覆盖休眠唤醒与跨午夜）。守护进程与托盘是两个独立进程，互不影响。
 
 ### 日志与状态文件
 
@@ -214,6 +228,9 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
 
 **Q5：怎么验证设置生效了？**
 打开设置窗口，改动任意数值并点击「保存并应用」，托盘会弹出「设置已保存并应用」气泡，`config.json` 与计划任务会同步更新；托盘菜单的「下次提醒」也会随之变化。
+
+**Q5.1：设置了托盘定时启动 / 退出，怎么确认生效？**
+设置窗口「系统集成」卡片底部会显示摘要，例如「托盘定时启停：每天 08:30 自动启动 · 每天 23:30 自动退出 · 启动任务已注册」；命令行 `schtasks /Query /TN RestGuard-TrayStart` 可查启动任务；托盘退出由进程内部计时，到点后右下角图标消失即生效。把两个时间框清空再保存即可关闭该功能并移除启动任务。
 
 **Q6：遮罩上的文字可以改成自己的吗？**
 可以。编辑 `RestGuard.cs` 中的 `Slogans` 数组与 `DrawHealthCard` 里的两行文案，重新运行 `install.ps1` 即可。

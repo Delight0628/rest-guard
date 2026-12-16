@@ -48,6 +48,8 @@ namespace RestGuard
         public int RestCompleteMinutes = 180;
         public int BreakMinutes = 10;
         public int MaxHoldMinutes = 240;
+        public string TrayStartTime = "";
+        public string TrayExitTime = "";
 
         public static Settings Load(string path)
         {
@@ -60,6 +62,8 @@ namespace RestGuard
             s.RestCompleteMinutes = J.GetInt(json, "restCompleteMinutes", s.RestCompleteMinutes);
             s.BreakMinutes = J.GetInt(json, "breakMinutes", s.BreakMinutes);
             s.MaxHoldMinutes = J.GetInt(json, "maxHoldMinutes", s.MaxHoldMinutes);
+            s.TrayStartTime = J.GetString(json, "trayStartTime", "");
+            s.TrayExitTime = J.GetString(json, "trayExitTime", "");
             if (s.IdleRequiredMinutes < 1) s.IdleRequiredMinutes = 20;
             if (s.RestCompleteMinutes < 5) s.RestCompleteMinutes = 180;
             if (s.BreakMinutes < 1) s.BreakMinutes = 10;
@@ -74,7 +78,9 @@ namespace RestGuard
                 "  \"idleRequiredMinutes\": " + IdleRequiredMinutes + ",\r\n" +
                 "  \"restCompleteMinutes\": " + RestCompleteMinutes + ",\r\n" +
                 "  \"breakMinutes\": " + BreakMinutes + ",\r\n" +
-                "  \"maxHoldMinutes\": " + MaxHoldMinutes + "\r\n" +
+                "  \"maxHoldMinutes\": " + MaxHoldMinutes + ",\r\n" +
+                "  \"trayStartTime\": \"" + TrayStartTime + "\",\r\n" +
+                "  \"trayExitTime\": \"" + TrayExitTime + "\"\r\n" +
                 "}\r\n";
             File.WriteAllText(path, j, new UTF8Encoding(false));
         }
@@ -141,6 +147,7 @@ namespace RestGuard
     internal static class TaskOps
     {
         public const string TaskName = "RestGuard-DailyRest";
+        public const string TrayStartTaskName = "RestGuard-TrayStart";
         const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string RunValueName = "RestGuardTray";
 
@@ -181,8 +188,13 @@ namespace RestGuard
 
         public static bool TaskExists()
         {
+            return TaskExists(TaskName);
+        }
+
+        public static bool TaskExists(string taskName)
+        {
             string o;
-            return RunHidden("schtasks.exe", "/Query /TN \"" + TaskName + "\"", out o) == 0;
+            return RunHidden("schtasks.exe", "/Query /TN \"" + taskName + "\"", out o) == 0;
         }
 
         static string EscapeXml(string v)
@@ -190,7 +202,7 @@ namespace RestGuard
             return v.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
         }
 
-        public static bool RegisterTask(string exePath, string hhmm, out string msg)
+        static bool RegisterTaskXml(string taskName, string exePath, string hhmm, string arguments, string description, bool repeatEveryMinute, out string msg)
         {
             msg = "";
             string sid = "";
@@ -205,14 +217,18 @@ namespace RestGuard
                 return false;
             }
             DateTime start = DateTime.Today.AddHours(t.Hour).AddMinutes(t.Minute);
+            string repetition = repeatEveryMinute
+                ? "      <Repetition><Interval>PT1M</Interval><Duration>PT7H</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>\r\n"
+                : "";
+            string argsXml = string.IsNullOrEmpty(arguments) ? "" : "      <Arguments>" + EscapeXml(arguments) + "</Arguments>\r\n";
             string xml =
                 "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n" +
                 "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n" +
-                "  <RegistrationInfo><Description>Rest Guard daily forced rest reminder</Description></RegistrationInfo>\r\n" +
+                "  <RegistrationInfo><Description>" + EscapeXml(description) + "</Description></RegistrationInfo>\r\n" +
                 "  <Triggers>\r\n" +
                 "    <CalendarTrigger>\r\n" +
                 "      <StartBoundary>" + start.ToString("yyyy-MM-ddTHH:mm:ss") + "</StartBoundary>\r\n" +
-                "      <Repetition><Interval>PT1M</Interval><Duration>PT7H</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>\r\n" +
+                repetition +
                 "      <ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>\r\n" +
                 "    </CalendarTrigger>\r\n" +
                 "  </Triggers>\r\n" +
@@ -239,7 +255,7 @@ namespace RestGuard
                 "  <Actions Context=\"Author\">\r\n" +
                 "    <Exec>\r\n" +
                 "      <Command>" + EscapeXml(exePath) + "</Command>\r\n" +
-                "      <Arguments>--guard</Arguments>\r\n" +
+                argsXml +
                 "    </Exec>\r\n" +
                 "  </Actions>\r\n" +
                 "</Task>\r\n";
@@ -249,7 +265,7 @@ namespace RestGuard
             {
                 File.WriteAllText(tmp, xml, Encoding.Unicode);
                 string o;
-                int code = RunHidden("schtasks.exe", "/Create /F /TN \"" + TaskName + "\" /XML \"" + tmp + "\"", out o);
+                int code = RunHidden("schtasks.exe", "/Create /F /TN \"" + taskName + "\" /XML \"" + tmp + "\"", out o);
                 if (code != 0) { msg = string.IsNullOrEmpty(o) ? ("schtasks exit=" + code) : o; return false; }
                 return true;
             }
@@ -257,12 +273,34 @@ namespace RestGuard
             finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
         }
 
-        public static bool RemoveTask(out string msg)
+        public static bool RegisterTask(string exePath, string hhmm, out string msg)
         {
+            return RegisterTaskXml(TaskName, exePath, hhmm, "--guard", "Rest Guard daily forced rest reminder", true, out msg);
+        }
+
+        public static bool RegisterTrayStartTask(string exePath, string hhmm, out string msg)
+        {
+            if (string.IsNullOrEmpty(hhmm)) return RemoveTrayStartTask(out msg);
+            return RegisterTaskXml(TrayStartTaskName, exePath, hhmm, "", "Rest Guard tray auto start", false, out msg);
+        }
+
+        public static bool RemoveTrayStartTask(out string msg)
+        {
+            return RemoveTaskByName(TrayStartTaskName, out msg);
+        }
+
+        public static bool RemoveTaskByName(string taskName, out string msg)
+        {
+            if (!TaskExists(taskName)) { msg = ""; return true; }
             string o;
-            int code = RunHidden("schtasks.exe", "/Delete /TN \"" + TaskName + "\" /F", out o);
+            int code = RunHidden("schtasks.exe", "/Delete /TN \"" + taskName + "\" /F", out o);
             msg = o;
             return code == 0;
+        }
+
+        public static bool RemoveTask(out string msg)
+        {
+            return RemoveTaskByName(TaskName, out msg);
         }
 
         public static bool GetAutoStart(string exePath)
@@ -1150,7 +1188,9 @@ namespace RestGuard
             "连续无操作判定（分钟）",
             "判定真的睡着（分钟）",
             "临时休息时长（分钟）",
-            "最多持续提醒（分钟）"
+            "最多持续提醒（分钟）",
+            "托盘定时启动",
+            "托盘定时退出"
         };
 
         static readonly string[] RowDescs = new string[]
@@ -1159,7 +1199,9 @@ namespace RestGuard
             "连续多久没有键鼠输入，就隐藏遮罩进入休息模式",
             "休息模式下连续静置满这么久，今晚的守护自动结束",
             "每天一次的临时休息通道可以使用多久",
-            "超过后界面加重警示，提醒你别再硬撑"
+            "超过后界面加重警示，提醒你别再硬撑",
+            "24 小时制 HH:mm · 每天到这个时间自动启动托盘（留空不启用）",
+            "24 小时制 HH:mm · 每天到这个时间自动退出托盘（留空不启用）"
         };
 
         readonly string configPath;
@@ -1168,9 +1210,10 @@ namespace RestGuard
         readonly Action<bool> onClosed;
 
         Settings cfg;
-        readonly TextBox[] boxes = new TextBox[5];
+        readonly TextBox[] boxes = new TextBox[7];
         bool autoStart;
         bool taskExists;
+        bool trayTaskExists;
         bool savedFlag;
 
         string notice = "";
@@ -1180,11 +1223,11 @@ namespace RestGuard
         Font fHeart, fTitle, fSub, fSection, fLabel, fDesc, fBox, fBtn, fNotice, fCheck, fSmall;
 
         RectangleF rClose, rTask, rRemove, rCheckBox, rRest, rLogs, rSave, rCancel;
-        readonly RectangleF[] rMinus = new RectangleF[5];
-        readonly RectangleF[] rPlus = new RectangleF[5];
+        readonly RectangleF[] rMinus = new RectangleF[7];
+        readonly RectangleF[] rPlus = new RectangleF[7];
 
-        static int RowY(int i) { return 180 + 58 * i; }
-        static RectangleF FieldRect(int i) { return new RectangleF(604f, RowY(i) + 5f, 112f, 38f); }
+        static int RowY(int i) { return 170 + 50 * i; }
+        static RectangleF FieldRect(int i) { return new RectangleF(604f, RowY(i) + 3f, 112f, 36f); }
 
         public SettingsForm(string configPath, string exePath, string rootDir, Action<bool> onClosed)
         {
@@ -1195,13 +1238,14 @@ namespace RestGuard
             cfg = Settings.Load(configPath);
             autoStart = TaskOps.GetAutoStart(exePath);
             taskExists = TaskOps.TaskExists();
+            trayTaskExists = TaskOps.TaskExists(TaskOps.TrayStartTaskName);
 
             MakeFonts();
 
             Text = "Rest Guard 设置";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(800, 738);
+            ClientSize = new Size(800, 800);
             BackColor = Color.FromArgb(9, 13, 30);
             DoubleBuffered = true;
             KeyPreview = true;
@@ -1217,11 +1261,14 @@ namespace RestGuard
                 cfg.IdleRequiredMinutes.ToString(),
                 cfg.RestCompleteMinutes.ToString(),
                 cfg.BreakMinutes.ToString(),
-                cfg.MaxHoldMinutes.ToString()
+                cfg.MaxHoldMinutes.ToString(),
+                cfg.TrayStartTime,
+                cfg.TrayExitTime
             };
-            for (int i = 0; i < 5; i++)
+            for (int i = 0; i < 7; i++)
             {
                 int idx = i;
+                bool isTime = (idx == 0 || idx == 5 || idx == 6);
                 TextBox b = new TextBox();
                 b.Text = vals[i];
                 b.BorderStyle = BorderStyle.None;
@@ -1230,15 +1277,15 @@ namespace RestGuard
                 b.Font = fBox;
                 b.TextAlign = HorizontalAlignment.Center;
                 b.AutoSize = false;
-                b.MaxLength = (idx == 0) ? 5 : 4;
+                b.MaxLength = isTime ? 5 : 4;
                 b.TabIndex = i;
                 RectangleF fr = FieldRect(i);
-                b.Bounds = new Rectangle((int)fr.X + 6, (int)fr.Y + 3, (int)fr.Width - 12, (int)fr.Height - 6);
+                b.Bounds = new Rectangle((int)fr.X + 6, (int)fr.Y + 2, (int)fr.Width - 12, (int)fr.Height - 4);
                 b.KeyPress += delegate(object s, KeyPressEventArgs ke)
                 {
                     if (char.IsControl(ke.KeyChar)) return;
                     if (char.IsDigit(ke.KeyChar)) return;
-                    if (idx == 0 && (ke.KeyChar == ':' || ke.KeyChar == '：')) return;
+                    if ((idx == 0 || idx == 5 || idx == 6) && (ke.KeyChar == ':' || ke.KeyChar == '：')) return;
                     ke.Handled = true;
                 };
                 b.GotFocus += delegate { Invalidate(); };
@@ -1261,7 +1308,7 @@ namespace RestGuard
             fTitle = new Font("Microsoft YaHei UI", 30f, FontStyle.Bold, GraphicsUnit.Pixel);
             fSub = new Font("Microsoft YaHei UI", 14f, FontStyle.Regular, GraphicsUnit.Pixel);
             fSection = new Font("Microsoft YaHei UI", 15f, FontStyle.Bold, GraphicsUnit.Pixel);
-            fLabel = new Font("Microsoft YaHei UI", 17f, FontStyle.Bold, GraphicsUnit.Pixel);
+            fLabel = new Font("Microsoft YaHei UI", 16f, FontStyle.Bold, GraphicsUnit.Pixel);
             fDesc = new Font("Microsoft YaHei UI", 13f, FontStyle.Regular, GraphicsUnit.Pixel);
             fBox = new Font("Microsoft YaHei UI", 20f, FontStyle.Regular, GraphicsUnit.Pixel);
             fBtn = new Font("Microsoft YaHei UI", 16f, FontStyle.Regular, GraphicsUnit.Pixel);
@@ -1309,6 +1356,22 @@ namespace RestGuard
             return true;
         }
 
+        bool ParseOptionalTime(int idx, string name, out string normalized, ref int badIndex, ref string err)
+        {
+            normalized = "";
+            string t = boxes[idx].Text.Trim().Replace('：', ':');
+            if (t.Length == 0) return true;
+            Match m = Regex.Match(t, "^([01]?\\d|2[0-3]):([0-5]\\d)$");
+            if (!m.Success)
+            {
+                badIndex = idx;
+                err = string.Format("「{0}」请按 24 小时制填写 HH:mm，留空表示不启用", name);
+                return false;
+            }
+            normalized = m.Groups[1].Value.PadLeft(2, '0') + ":" + m.Groups[2].Value;
+            return true;
+        }
+
         bool ApplyConfigFromForm()
         {
             int bad = -1;
@@ -1333,12 +1396,29 @@ namespace RestGuard
                 if (bad >= 0) { boxes[bad].Focus(); boxes[bad].SelectAll(); }
                 return false;
             }
+            string trayStart, trayExit;
+            if (!ParseOptionalTime(5, "托盘定时启动", out trayStart, ref bad, ref err) ||
+                !ParseOptionalTime(6, "托盘定时退出", out trayExit, ref bad, ref err))
+            {
+                SetNotice(err, Color.FromArgb(252, 165, 165));
+                if (bad >= 0) { boxes[bad].Focus(); boxes[bad].SelectAll(); }
+                return false;
+            }
+            if (trayStart.Length > 0 && trayExit.Length > 0 && trayStart == trayExit)
+            {
+                SetNotice("「托盘定时启动」与「托盘定时退出」不能是同一时间", Color.FromArgb(252, 165, 165));
+                boxes[6].Focus();
+                boxes[6].SelectAll();
+                return false;
+            }
 
             boxes[0].Text = time;
             boxes[1].Text = idle.ToString();
             boxes[2].Text = restComplete.ToString();
             boxes[3].Text = brk.ToString();
             boxes[4].Text = maxHold.ToString();
+            boxes[5].Text = trayStart;
+            boxes[6].Text = trayExit;
 
             Settings n = new Settings();
             n.TriggerTime = time;
@@ -1346,6 +1426,8 @@ namespace RestGuard
             n.RestCompleteMinutes = restComplete;
             n.BreakMinutes = brk;
             n.MaxHoldMinutes = maxHold;
+            n.TrayStartTime = trayStart;
+            n.TrayExitTime = trayExit;
             try { n.Save(configPath); }
             catch (Exception ex)
             {
@@ -1354,6 +1436,17 @@ namespace RestGuard
             }
             cfg = n;
             notice = "";
+
+            string tmsg;
+            bool trayOk;
+            if (n.TrayStartTime.Length == 0) trayOk = TaskOps.RemoveTrayStartTask(out tmsg);
+            else trayOk = TaskOps.RegisterTrayStartTask(exePath, n.TrayStartTime, out tmsg);
+            trayTaskExists = TaskOps.TaskExists(TaskOps.TrayStartTaskName);
+            if (!trayOk)
+            {
+                SetNotice("配置已写入，但托盘定时启动任务更新失败：" + tmsg, Color.FromArgb(252, 165, 165));
+                return false;
+            }
 
             try
             {
@@ -1603,19 +1696,19 @@ namespace RestGuard
             }
 
             // 卡片
-            DrawCard(g, 32f, 128f, 736f, 360f, "日常节奏");
-            DrawCard(g, 32f, 500f, 736f, 130f, "系统集成");
+            DrawCard(g, 32f, 124f, 736f, 402f, "日常节奏");
+            DrawCard(g, 32f, 538f, 736f, 156f, "系统集成");
 
-            for (int i = 0; i < 5; i++)
+            for (int i = 0; i < 7; i++)
             {
                 float y = RowY(i);
-                Ui.DrawText(g, RowLabels[i], fLabel, BrWhite, 56f, y - 2f, 500f, 28f, StringAlignment.Near, StringAlignment.Center);
-                Ui.DrawText(g, RowDescs[i], fDesc, BrDim, 56f, y + 26f, 470f, 22f, StringAlignment.Near, StringAlignment.Center);
+                Ui.DrawText(g, RowLabels[i], fLabel, BrWhite, 56f, y - 3f, 500f, 24f, StringAlignment.Near, StringAlignment.Center);
+                Ui.DrawText(g, RowDescs[i], fDesc, BrDim, 56f, y + 21f, 500f, 20f, StringAlignment.Near, StringAlignment.Center);
                 DrawField(g, FieldRect(i), boxes[i].Focused);
-                if (i >= 1)
+                if (i >= 1 && i <= 4)
                 {
-                    rMinus[i] = new RectangleF(566f, y + 5f, 34f, 38f);
-                    rPlus[i] = new RectangleF(720f, y + 5f, 34f, 38f);
+                    rMinus[i] = new RectangleF(566f, y + 3f, 32f, 36f);
+                    rPlus[i] = new RectangleF(724f, y + 3f, 32f, 36f);
                     DrawStepper(g, rMinus[i], "-", hover == "minus" + i);
                     DrawStepper(g, rPlus[i], "+", hover == "plus" + i);
                 }
@@ -1627,7 +1720,7 @@ namespace RestGuard
             }
 
             // 系统集成
-            Ui.DrawText(g, "每日计划任务", fLabel, BrWhite, 56f, 532f, 380f, 26f, StringAlignment.Near, StringAlignment.Center);
+            Ui.DrawText(g, "每日计划任务", fLabel, BrWhite, 56f, 576f, 380f, 24f, StringAlignment.Near, StringAlignment.Center);
             string status;
             if (taskExists)
             {
@@ -1639,15 +1732,15 @@ namespace RestGuard
             {
                 status = "未注册 — 到点不会自动弹出提醒";
             }
-            Ui.DrawText(g, status, fDesc, taskExists ? BrGreen : BrRed, 56f, 558f, 440f, 22f, StringAlignment.Near, StringAlignment.Center);
+            Ui.DrawText(g, status, fDesc, taskExists ? BrGreen : BrRed, 56f, 600f, 440f, 20f, StringAlignment.Near, StringAlignment.Center);
 
-            rTask = new RectangleF(506f, 540f, 128f, 36f);
-            rRemove = new RectangleF(642f, 540f, 114f, 36f);
+            rTask = new RectangleF(506f, 582f, 128f, 36f);
+            rRemove = new RectangleF(642f, 582f, 114f, 36f);
             Ui.DrawButton(g, rTask, taskExists ? "更新任务" : "安装任务", fBtn, false, false, hover == "task", 1f);
             Ui.DrawButton(g, rRemove, "移除任务", fBtn, false, !taskExists, hover == "remove" && taskExists, 1f);
 
-            rCheckBox = new RectangleF(48f, 588f, 520f, 40f);
-            RectangleF cb = new RectangleF(56f, 600f, 20f, 20f);
+            rCheckBox = new RectangleF(48f, 628f, 520f, 40f);
+            RectangleF cb = new RectangleF(56f, 640f, 20f, 20f);
             using (GraphicsPath cp = Ui.RoundRect(cb, 5f))
             {
                 using (SolidBrush sb = new SolidBrush(Color.FromArgb(27, 36, 72))) g.FillPath(sb, cp);
@@ -1668,18 +1761,42 @@ namespace RestGuard
                     });
                 }
             }
-            Ui.DrawText(g, "登录 Windows 后自动在托盘运行", fCheck, hover == "check" ? BrWhite : BrBody, 86f, 594f, 460f, 30f, StringAlignment.Near, StringAlignment.Center);
+            Ui.DrawText(g, "登录 Windows 后自动在托盘运行", fCheck, hover == "check" ? BrWhite : BrBody, 86f, 634f, 460f, 30f, StringAlignment.Near, StringAlignment.Center);
+
+            // 托盘定时启停摘要
+            string sched;
+            bool schedWarn = false;
+            if (cfg.TrayStartTime.Length == 0 && cfg.TrayExitTime.Length == 0)
+            {
+                sched = "托盘定时启停：未启用（可在上方填写「托盘定时启动 / 退出」时间）";
+            }
+            else
+            {
+                string parts = "";
+                if (cfg.TrayStartTime.Length > 0)
+                {
+                    parts = "每天 " + cfg.TrayStartTime + " 自动启动";
+                    if (!trayTaskExists) schedWarn = true;
+                }
+                if (cfg.TrayExitTime.Length > 0)
+                {
+                    if (parts.Length > 0) parts += " · ";
+                    parts += "每天 " + cfg.TrayExitTime + " 自动退出";
+                }
+                sched = "托盘定时启停：" + parts + (cfg.TrayStartTime.Length > 0 ? (trayTaskExists ? " · 启动任务已注册" : " · 启动任务未注册") : "");
+            }
+            Ui.DrawText(g, sched, fDesc, schedWarn ? BrRed : BrDim, 56f, 664f, 690f, 20f, StringAlignment.Near, StringAlignment.Center);
 
             if (notice.Length > 0)
             {
                 using (SolidBrush nb = new SolidBrush(noticeColor))
-                    Ui.DrawText(g, notice, fNotice, nb, 36f, 642f, 730f, 24f, StringAlignment.Near, StringAlignment.Center);
+                    Ui.DrawText(g, notice, fNotice, nb, 36f, 706f, 730f, 24f, StringAlignment.Near, StringAlignment.Center);
             }
 
-            rRest = new RectangleF(36f, 676f, 146f, 44f);
-            rLogs = new RectangleF(190f, 676f, 136f, 44f);
-            rCancel = new RectangleF(508f, 676f, 88f, 44f);
-            rSave = new RectangleF(608f, 676f, 156f, 44f);
+            rRest = new RectangleF(36f, 740f, 146f, 44f);
+            rLogs = new RectangleF(190f, 740f, 136f, 44f);
+            rCancel = new RectangleF(508f, 740f, 88f, 44f);
+            rSave = new RectangleF(608f, 740f, 156f, 44f);
             Ui.DrawButton(g, rRest, "立即强制休息", fBtn, false, false, hover == "rest", 1f);
             Ui.DrawButton(g, rLogs, "打开日志目录", fBtn, false, false, hover == "logs", 1f);
             Ui.DrawButton(g, rCancel, "取消", fBtn, false, false, hover == "cancel", 1f);
@@ -1707,6 +1824,9 @@ namespace RestGuard
         readonly EventWaitHandle quitEvent;
         SettingsForm settingsForm;
         bool exiting;
+        DateTime lastTick = DateTime.Now;
+        string lastMinuteKey = "";
+        string exitHhmm = "";
 
         public TrayAppContext(string exePath, string rootDir, string configPath, bool openSettings)
         {
@@ -1766,8 +1886,30 @@ namespace RestGuard
             {
                 if (showSettingsEvent.WaitOne(0)) ShowSettings();
                 if (quitEvent.WaitOne(0)) { ExitApp(); return; }
+                DateTime now = DateTime.Now;
+                string minuteKey = now.ToString("yyyyMMddHHmm");
+                if (minuteKey != lastMinuteKey)
+                {
+                    lastMinuteKey = minuteKey;
+                    exitHhmm = Settings.Load(configPath).TrayExitTime;
+                }
+                if (exitHhmm.Length > 0 && ShouldExitNow(lastTick, now, exitHhmm))
+                {
+                    ExitApp();
+                    return;
+                }
+                lastTick = now;
             }
             catch { }
+        }
+
+        static bool ShouldExitNow(DateTime last, DateTime now, string hhmm)
+        {
+            DateTime t;
+            if (!DateTime.TryParseExact(hhmm, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out t)) return false;
+            DateTime cand = now.Date.AddHours(t.Hour).AddMinutes(t.Minute);
+            if (cand > now) cand = cand.AddDays(-1);
+            return last < cand && now >= cand;
         }
 
         void RefreshMenu()
@@ -2012,6 +2154,18 @@ namespace RestGuard
                 WriteError("InstallTask", new Exception(msg));
                 return 1;
             }
+            if (cfg.TrayStartTime.Length > 0)
+            {
+                if (!TaskOps.RegisterTrayStartTask(exe, cfg.TrayStartTime, out msg))
+                {
+                    WriteError("InstallTrayTask", new Exception(msg));
+                    return 3;
+                }
+            }
+            else
+            {
+                TaskOps.RemoveTrayStartTask(out msg);
+            }
             try { TaskOps.SetAutoStart(exe, true); }
             catch (Exception ex)
             {
@@ -2025,6 +2179,8 @@ namespace RestGuard
         {
             string msg;
             bool ok = TaskOps.RemoveTask(out msg);
+            string msg2;
+            if (!TaskOps.RemoveTrayStartTask(out msg2)) ok = false;
             try { TaskOps.SetAutoStart(Application.ExecutablePath, false); }
             catch (Exception ex)
             {
