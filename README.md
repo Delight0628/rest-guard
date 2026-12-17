@@ -5,7 +5,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?logo=windows&logoColor=white)
 ![.NET](https://img.shields.io/badge/.NET%20Framework-4.x-512BD4?logo=dotnet&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
-![Release](https://img.shields.io/badge/Release-v1.1.0-f59e0b)
+![Release](https://img.shields.io/badge/Release-v1.1.1-f59e0b)
 
 **Rest Guard** 是一个面向「控制不住熬夜」人群的 Windows 强制休息工具：每天到点弹出一个全屏置顶、拦截键鼠输入的休息遮罩，写满健康提醒与警示文案；它不会锁屏、不会关显示器，只是安静地挡住你，直到你真正离开电脑足够久为止。
 
@@ -167,7 +167,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
 
 ### 日志与状态文件
 
-- `YYYY-MM-DD\rest-guard.log`：按日期归档的运行日志（日期为本次会话开始日期）。记录事件包括：
+- `YYYY-MM-DD\rest-guard.log`：按日期归档的运行日志（日期为本次会话归属日期：以 `triggerTime` 为分界，凌晨早于提醒时间仍归属前一天的会话，避免跨夜重复触发或阻塞当晚提醒）。记录事件包括：
   `START`、`OVERLAY_SHOWN`、`REST_MODE_STARTED`、`REST_INTERRUPTED`、`REST_CONFIRMED`、`BREAK_STARTED`、`BREAK_DENIED`、`BREAK_ENDED`、`UNLOCK_PANEL_OPENED`、`UNLOCK_PANEL_CLOSED`、`UNLOCK_GRANTED`、`UNLOCK_FAILED`、`RESUMED`、`EXIT` 等。
 - `session.json`：当日会话状态（是否已临时休息、是否已解锁、是否已完成休息、是否被自动拉起过）。
 - `rest-guard-error.log`：仅出现异常时生成，正常不存在。

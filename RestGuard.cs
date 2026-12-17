@@ -2027,6 +2027,17 @@ namespace RestGuard
             if (string.IsNullOrEmpty(rootDir)) rootDir = binDir;
         }
 
+        // 以每日提醒时间作为“夜晚会话”的分界：凌晨（早于提醒时间）仍归属前一天的会话，
+        // 避免已完成的会话在凌晨被计划任务重试误判为“新的一天”而重复触发或阻塞当晚触发
+        static string SessionDateFor(DateTime now, string triggerTime)
+        {
+            DateTime t;
+            if (!DateTime.TryParseExact(triggerTime, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out t))
+                return now.ToString("yyyy-MM-dd");
+            if (now.TimeOfDay < t.TimeOfDay) return now.AddDays(-1).ToString("yyyy-MM-dd");
+            return now.ToString("yyyy-MM-dd");
+        }
+
         static int RunGuard(bool force)
         {
             bool created;
@@ -2047,7 +2058,7 @@ namespace RestGuard
                     Settings cfg = Settings.Load(Path.Combine(rootDir, "config.json"));
                     string sessionPath = Path.Combine(rootDir, "session.json");
                     DateTime now = DateTime.Now;
-                    string today = now.ToString("yyyy-MM-dd");
+                    string today = SessionDateFor(now, cfg.TriggerTime);
                     Session session = Session.Load(sessionPath);
                     bool resume = false;
                     if (!force && session != null)
